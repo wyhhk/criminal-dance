@@ -428,9 +428,10 @@
     const i = SPEEDS.findIndex((x) => x.k === speedInfo().k);
     return SPEEDS[(i + 1) % SPEEDS.length].k;
   }
+  const DEFAULT_SPEED = 'tap';   // 預設「手動」：每則動畫點一下才繼續（在 ⏱ 選單換過的手機會記住自己的選擇）
   function speedInfo() {
-    const k = store.get('cd-speed', 'normal');
-    const sp = SPEEDS.find((x) => x.k === k) || SPEEDS[1];
+    const k = store.get('cd-speed', DEFAULT_SPEED);
+    const sp = SPEEDS.find((x) => x.k === k) || SPEEDS.find((x) => x.k === DEFAULT_SPEED);
     return Object.assign({ label: t('sp_' + sp.k) }, sp);
   }
   const $stage = document.getElementById('stage');
