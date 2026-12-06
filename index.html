@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#161827">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="犯人在跳舞">
+  <meta name="description" content="犯人在跳舞 手機連線版（玩家自製）：主持裝置開房間，每個人用自己的手機看手牌。">
+  <title>犯人在跳舞・手機連線版</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app"></main>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="stage" class="hidden" aria-live="polite"></div>
+  <div id="modal" class="hidden"></div>
+
+  <!-- 第三方函式庫（MIT 授權，已放在 lib/ 裡，不依賴外部 CDN） -->
+  <script src="lib/peerjs.min.js"></script>
+  <script src="lib/qrcode.js"></script>
+  <!-- 本遊戲 -->
+  <script src="i18n.js"></script>
+  <script src="lock.js"></script>
+  <script src="engine.js"></script>
+  <script src="net.js"></script>
+  <script src="bot.js"></script>
+  <script src="sound.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

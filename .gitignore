@@ -1,0 +1,7 @@
+node_modules/
+.DS_Store
+*.zip
+# 卡圖原檔不要上傳（只上傳加密後的 cards/cards.bin）
+cards/*.png
+cards/*.jpg
+cards/*.webp

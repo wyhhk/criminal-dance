@@ -1,0 +1,10 @@
+{
+  "name": "criminal-dance-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "犯人在跳舞 手機連線版（玩家自製）",
+  "scripts": {
+    "test": "node --test test/engine.test.js",
+    "start": "python3 -m http.server 8000"
+  }
+}
