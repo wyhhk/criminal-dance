@@ -13,6 +13,7 @@
   const $modal = document.getElementById('modal');
   const params = new URLSearchParams(location.search);
   const FAST = params.get('fast') === '1';
+  if (FAST) document.documentElement.classList.add('fast');
 
   // ---------- 小工具 ----------
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -90,6 +91,7 @@
       this.round = 0;
       this.scored = false;
       this.matchOver = false;
+      this.history = [];  // 這一場每局的結果：{ r: 第幾局, pts: { cid: 分數 }, kind, culprit, by, insp }（用 cid 記，換座位也不會亂）
       this.status = this.practice ? '' : { a: ['creatingRoom'] };
       this.bots = new Map();
       this.transport = null;
@@ -100,14 +102,14 @@
     serialize() {
       return {
         code: this.code, hostPlays: this.hostPlays, settings: this.settings, round: this.round,
-        scored: this.scored, matchOver: this.matchOver, savedAt: Date.now(),
+        scored: this.scored, matchOver: this.matchOver, history: this.history, savedAt: Date.now(),
         members: this.members.map((m) => ({ cid: m.cid, name: m.name, kind: m.kind, total: m.total, autopilot: !!m.autopilot })),
         game: this.game ? this.game.toJSON() : null,
       };
     }
     static restore(data, onLocal) {
       const r = new Room({ code: data.code, hostPlays: data.hostPlays, settings: data.settings, onLocal });
-      Object.assign(r, { round: data.round, scored: data.scored, matchOver: data.matchOver });
+      Object.assign(r, { round: data.round, scored: data.scored, matchOver: data.matchOver, history: data.history || [] });
       r.members = data.members.map((m) => Object.assign({}, m, { conn: null, online: m.kind !== 'remote' }));
       r.game = data.game ? Game.restore(data.game) : null;
       return r;
@@ -206,7 +208,7 @@
     startRound() {
       if (this.members.length < 3) return { ok: false, error: 'errMin3' };
       if (this.members.length > 8) return { ok: false, error: 'errMax8' };
-      if (this.matchOver) { this.members.forEach((m) => { m.total = 0; }); this.matchOver = false; this.round = 0; }
+      if (this.matchOver) this.resetScores();
       this.round++;
       this.scored = false;
       this.bots.clear();
@@ -214,7 +216,8 @@
       this.broadcast();
       return { ok: true };
     }
-    newMatch() { this.members.forEach((m) => { m.total = 0; }); this.matchOver = false; this.round = 0; return this.startRound(); }
+    resetScores() { this.members.forEach((m) => { m.total = 0; }); this.matchOver = false; this.round = 0; this.history = []; }
+    newMatch() { this.resetScores(); return this.startRound(); }
     toLobby() { this.game = null; this.broadcast(); }
 
     act(idx, a) {
@@ -231,10 +234,22 @@
       const g = this.game;
       if (g && g.phase === 'ended' && !this.scored) {
         this.scored = true;
-        g.result.points.forEach((p, i) => { this.members[i].total += p; });
+        const r = g.result;
+        const cid = (i) => (i == null || !this.members[i] ? null : this.members[i].cid);
+        const pts = {};
+        r.points.forEach((p, i) => { this.members[i].total += p; pts[this.members[i].cid] = p; });
+        this.history.push({ r: this.round, pts, kind: r.kind, culprit: cid(r.culprit), by: cid(r.by), insp: cid(r.inspector) });
         if (this.members.some((m) => m.total >= this.settings.target)) this.matchOver = true;
       }
       this.broadcast();
+    }
+    /** 計分表用：每局結果換成目前座位的編號（-1 = 已不在房間） */
+    histView() {
+      const at = (c) => (c == null ? null : this.members.findIndex((m) => m.cid === c));
+      return this.history.map((h) => ({
+        r: h.r, k: h.kind, c: at(h.culprit), b: at(h.by), i: at(h.insp),
+        p: this.members.map((m) => (h.pts[m.cid] == null ? null : h.pts[m.cid])),
+      }));
     }
     champions() {
       if (!this.matchOver) return [];
@@ -250,7 +265,7 @@
           settings: Object.assign({}, this.settings), hostPlays: this.hostPlays, status: this.status,
           stage: this.game ? 'game' : 'lobby',
           members: this.members.map((m) => ({ name: m.name, kind: m.kind, online: m.kind !== 'remote' || m.online, total: m.total, autopilot: !!m.autopilot })),
-          you: idx, matchOver: this.matchOver, champions: this.champions(),
+          you: idx, matchOver: this.matchOver, champions: this.champions(), hist: this.histView(),
         },
         view: this.game ? this.game.view(idx) : null,
       };
@@ -668,7 +683,6 @@
         const p = me != null ? r.points[me] : 1;
         const mine = p >= 2 ? 'win' : p === 1 ? 'good' : 'lose';
         sc.sfx = r.kind === 'culprit' && r.inspector == null ? [['escape', 0], [mine, 1300]] : [[mine, 250]];
-        if (R && R.matchOver) sc.sfx.push(['popper', 1500], ['champion', 1700]);
         break;
       }
     }
@@ -869,7 +883,7 @@
     const status = stx(isHostSide() ? R.status : (S.client && S.client.status));
     const label = R.practice ? t('practiceLabel') : t('roomLabel', esc(R.code));
     return `<div class="topbar">
-      <div>${label}${R.round ? ` · ${t('roundN', R.round)}` : ''} · ${t('firstTo', R.target)}</div>
+      <div>${label}${R.round ? ` · ${t('roundN', R.round)}` : ''} · ${t('firstTo', R.target)}${R.hist && R.hist.length && S.payload && S.payload.view ? ` <button class="btn tiny ghost sb-open" data-act="openScores">📊 ${t('sbBtn')}</button>` : ''}</div>
       <div class="tb-btns"><button class="btn tiny ghost" data-act="lang">${I.getLang() === 'en' ? '中' : 'EN'}</button><button class="btn tiny ghost" data-act="sound" aria-label="sound">${window.CDSound && CDSound.isEnabled() ? '🔊' : '🔇'}</button><button class="btn tiny ghost ${S.ui.menu === 'speed' ? 'on' : ''}" data-act="speed">⏱ ${speedInfo().label}</button><button class="btn tiny ghost" data-act="rules">${t('rulesBtn')}</button>${S.ui.confirm === 'leave'
         ? `<button class="btn tiny danger" data-act="leaveYes">${t('leaveYes')}</button><button class="btn tiny" data-act="cancelConfirm">${t('cancel')}</button>`
         : `<button class="btn tiny ghost" data-act="leave">${t('leave')}</button>`}</div>
@@ -1078,18 +1092,274 @@
       <tr class="handrow"><td colspan="4">${r.hands[i].map((ty) => cardHTML(ty, { cls: 'micro' })).join('') || `<small>${t('noHandShort')}</small>`}</td></tr>`).join('');
     let champ = '';
     if (R.matchOver) champ = `<div class="champ">${t('champion', R.champions.map((i) => esc(R.members[i].name)).join(t('listSep')))}</div>`;
-    return `<div class="panel result"><div class="headline">${I.headline(r, (i) => esc(v.names[i]))}</div>${champ}
+    const reopen = R.hist && R.hist.length
+      ? `<div class="result-btns">${R.matchOver ? `<button class="btn small primary" data-act="openDash">🏆 ${t('dashOpen')}</button>` : ''}<button class="btn small" data-act="openScores">📊 ${t('sbTitle')}</button></div>` : '';
+    return `<div class="panel result"><div class="headline">${I.headline(r, (i) => esc(v.names[i]))}</div>${champ}${reopen}
       <table><tr><th>${t('thPlayer')}</th><th>${t('thRole')}</th><th>${t('thRound')}</th><th>${t('thTotal')}</th></tr>${rows}</table>
       <div class="hint">${t('handsHint')}</div></div>`;
   }
+
+  // =====================================================================
+  //  計分表（每局結束）與 總結看板（有人到達目標分數）
+  // =====================================================================
+  // 每位玩家固定一個顏色（跟著座位，不跟名次）；深色底上驗證過色盲可分辨
+  const PCOL = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+  const pcol = (i) => PCOL[i % PCOL.length];
+  const dotHTML = (i) => `<span class="pdot" style="--c:${pcol(i)}"></span>`;
+
+  /** 依總分排名（同分同名次；同分時照座位順序） */
+  function standings(R) {
+    const order = R.members.map((m, i) => i).sort((a, b) => (R.members[b].total || 0) - (R.members[a].total || 0) || a - b);
+    const rank = [];
+    order.forEach((i, k) => { rank[i] = k > 0 && R.members[order[k - 1]].total === R.members[i].total ? rank[order[k - 1]] : k + 1; });
+    return { order, rank };
+  }
+  const medal = (r) => (r === 1 ? '🥇' : r === 2 ? '🥈' : r === 3 ? '🥉' : String(r));
+  const pname = (R, i) => `${esc(R.members[i].name)}${i === R.you ? ` <small class="you">${t('youTag')}</small>` : ''}`;
+
+  /** 排名列表：名次、名字、本局得分、總分、到目標的進度條（anim＝從上一局的分數長上來） */
+  function standingsHTML(R, anim) {
+    const { order, rank } = standings(R);
+    const last = R.hist[R.hist.length - 1];
+    return `<ol class="sb-list ${anim ? 'anim' : ''}">${order.map((i, k) => {
+      const tot = R.members[i].total || 0;
+      const p = last && last.p[i] != null ? last.p[i] : 0;
+      const prev = Math.max(0, tot - (anim ? p : 0));
+      const pct = (x) => Math.min(100, Math.round((x / R.target) * 100));
+      return `<li class="sb-row ${i === R.you ? 'me' : ''} ${rank[i] === 1 ? 'lead' : ''}" style="--d:${k * 110}ms">
+        <span class="sb-rank">${medal(rank[i])}</span>${dotHTML(i)}<span class="sb-name">${pname(R, i)}</span>
+        ${last ? `<span class="sb-plus ${p > 0 ? 'pos' : ''}">+${p}</span>` : ''}
+        <span class="sb-tot"><b data-from="${prev}" data-to="${tot}">${anim ? prev : tot}</b><small>/${R.target}</small></span>
+        <span class="sb-bar"><i style="--from:${pct(prev)}%;--to:${pct(tot)}%"></i></span>
+      </li>`;
+    }).join('')}</ol>`;
+  }
+
+  /** 每局得分表格（玩家照排名排；可左右滑） */
+  function roundGridHTML(R) {
+    const { order } = standings(R);
+    const H = R.hist;
+    return `<div class="sb-cap">${t('sbRounds', H.length)}</div>
+    <div class="sb-grid-wrap"><table class="sb-grid">
+      <thead><tr><th class="st-l">${t('thPlayer')}</th>${H.map((h) => `<th>${h.r}</th>`).join('')}<th class="st-r">${t('thTotal')}</th></tr></thead>
+      <tbody>${order.map((i) => `<tr class="${i === R.you ? 'me' : ''}"><th class="st-l">${dotHTML(i)}${esc(R.members[i].name)}</th>${H.map((h, k) => {
+        const v = h.p[i];
+        return `<td class="${k === H.length - 1 ? 'last' : ''} ${v >= 2 ? 'hi' : v === 0 ? 'zero' : ''}">${v == null ? '–' : v}</td>`;
+      }).join('')}<td class="st-r tot">${R.members[i].total || 0}</td></tr>`).join('')}</tbody>
+    </table></div>`;
+  }
+
+  /** 每局結束跳出的計分表 */
+  function scorePopHTML(R, anim) {
+    const host = isHostSide();
+    const last = R.hist[R.hist.length - 1];
+    let btns = '';
+    if (host) {
+      btns = `<button class="btn primary wide" data-act="nextRound">${t('nextRound')}</button>
+        <div class="row2"><button class="btn" data-act="toSettings">${t(R.practice ? 'toSettingsRestart' : 'toSettings')}</button><button class="btn ghost" data-act="closePop">${t('sbSeeRound')}</button></div>`;
+    } else btns = `<p class="hint">${t('sbWaitHost')}</p><button class="btn ghost wide" data-act="closePop">${t('sbSeeRound')}</button>`;
+    return `<div class="pop-box score-pop" role="dialog" aria-label="${esc(t('sbTitle'))}">
+      <button class="pop-x" data-act="closePop" aria-label="${esc(t('close'))}">✕</button>
+      <div class="pop-kicker">${t('sbKicker', last ? last.r : R.round)} · ${t('firstTo', R.target)}</div>
+      <h2 class="pop-title">📊 ${t('sbTitle')}</h2>
+      ${standingsHTML(R, anim)}
+      ${roundGridHTML(R)}
+      <div class="pop-btns">${btns}</div>
+    </div>`;
+  }
+
+  /** 本場之最：抓到犯人最多、犯人逃脫最多、最常當犯人 */
+  function awardsHTML(R) {
+    const n = R.members.length;
+    const cnt = () => new Array(n).fill(0);
+    const catches = cnt(), escapes = cnt(), culprit = cnt();
+    R.hist.forEach((h) => {
+      if (h.k === 'culprit' && h.i == null) { if (h.c >= 0) escapes[h.c]++; }
+      else if (h.k === 'culprit') { if (h.i >= 0) catches[h.i]++; }
+      else if (h.b != null && h.b >= 0) catches[h.b]++;
+      if (h.c != null && h.c >= 0) culprit[h.c]++;
+    });
+    const tile = (arr, key, icon) => {
+      const best = Math.max(...arr);
+      if (best <= 0) return '';
+      const who = arr.map((x, i) => (x === best ? i : -1)).filter((i) => i >= 0);
+      if (who.length > 2) return '';   // 太多人同分就不算「之最」
+      return `<div class="aw"><div class="aw-ic">${icon}</div><div><div class="aw-t">${t(key)}</div><div class="aw-n">${who.map((i) => `<span class="aw-p">${dotHTML(i)}${esc(R.members[i].name)}</span>`).join(' ')}</div><div class="aw-v">${t('awTimes', best)}</div></div></div>`;
+    };
+    const tiles = tile(catches, 'awCatch', '🕵️') + tile(escapes, 'awEscape', '🏃') + tile(culprit, 'awCulprit', '🦹');
+    return tiles ? `<h3 class="dash-h">${t('dashAwards')}</h3><div class="awards">${tiles}</div>` : '';
+  }
+
+  /** 分數走勢：每位玩家的累積總分（折線），虛線＝目標分數 */
+  function chartHTML(R) {
+    const H = R.hist, n = R.members.length, N = H.length;
+    // 起點＝總分減掉各局加總（正常是 0；舊存檔沒有逐局紀錄時，線的終點仍會對到現在的總分）
+    const series = R.members.map((m, i) => {
+      let s = Math.max(0, (m.total || 0) - H.reduce((a, h) => a + (h.p[i] || 0), 0));
+      return [s].concat(H.map((h) => (s += h.p[i] || 0)));
+    });
+    const yMax = Math.max(R.target, ...series.map((s) => s[s.length - 1]));
+    const labelEnds = n <= 4;
+    const W = 340, Hh = 190, ml = 26, mr = labelEnds ? 74 : 14, mt = 12, mb = 26;
+    const X = (k) => ml + (N ? (k / N) * (W - ml - mr) : 0);
+    const Y = (v) => mt + (1 - v / yMax) * (Hh - mt - mb);
+    const step = yMax <= 6 ? 1 : yMax <= 12 ? 2 : 5;
+    let grid = '';
+    for (let v = 0; v <= yMax; v += step) grid += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="cg"/><text x="${ml - 6}" y="${Y(v) + 4}" class="cy">${v}</text>`;
+    const xStep = N <= 10 ? 1 : Math.ceil(N / 10);
+    let xt = '';
+    for (let k = 0; k <= N; k += xStep) xt += `<text x="${X(k)}" y="${Hh - 8}" class="cx">${k}</text>`;
+    const goal = `<line x1="${ml}" x2="${W - mr}" y1="${Y(R.target)}" y2="${Y(R.target)}" class="cgoal"/><text x="${ml + 4}" y="${Y(R.target) - 5}" class="cgoal-t">${t('chartGoal', R.target)}</text>`;
+    const { order } = standings(R);
+    // 先畫排名後面的人，第一名畫在最上面
+    const lines = order.slice().reverse().map((i) => {
+      const s = series[i];
+      const d = s.map((v, k) => `${k ? 'L' : 'M'}${X(k).toFixed(1)},${Y(v).toFixed(1)}`).join('');
+      return `<path d="${d}" pathLength="1" class="cl" style="--c:${pcol(i)}"/><circle cx="${X(N)}" cy="${Y(s[N])}" r="4.5" class="cdot" style="--c:${pcol(i)}"/>`;
+    }).join('');
+    let ends = '';
+    if (labelEnds) {
+      const items = order.map((i) => ({ i, y: Y(series[i][N]) })).sort((a, b) => a.y - b.y);
+      for (let k = 1; k < items.length; k++) if (items[k].y - items[k - 1].y < 13) items[k].y = items[k - 1].y + 13;
+      ends = items.map((o) => `<text x="${X(N) + 9}" y="${o.y + 4}" class="cend">${esc(R.members[o.i].name).slice(0, 7)}</text>`).join('');
+    }
+    const legend = `<div class="c-legend">${order.map((i) => `<span>${dotHTML(i)}${esc(R.members[i].name)}</span>`).join('')}</div>`;
+    const data = esc(JSON.stringify({ s: series, names: R.members.map((m) => m.name), order, ml, mr, W, N }));
+    return `<h3 class="dash-h">${t('dashChart')}</h3>
+      <div class="chart" data-chart="${data}">
+        <svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(t('dashChart'))}">${grid}${xt}${goal}<g class="clines">${lines}</g>${ends}
+          <line class="cx-hair hidden" y1="${mt}" y2="${Hh - mb}"/><rect class="chit" x="${ml}" y="${mt}" width="${W - ml - mr}" height="${Hh - mt - mb}"/></svg>
+        <div class="ctip hidden"></div>
+        <div class="c-xlab">${t('chartRounds')}</div>
+      </div>${legend}`;
+  }
+
+  /** 圖表：手指點或滑過 → 顯示那一局之後每個人的總分 */
+  function wireChart(root) {
+    const box = root.querySelector('.chart');
+    if (!box) return;
+    const d = JSON.parse(box.dataset.chart);
+    const svg = box.querySelector('svg'), hair = svg.querySelector('.cx-hair'), tip = box.querySelector('.ctip');
+    const show = (ev) => {
+      const r = svg.getBoundingClientRect();
+      const sx = ((ev.clientX - r.left) / r.width) * d.W;
+      const k = Math.max(0, Math.min(d.N, Math.round(((sx - d.ml) / (d.W - d.ml - d.mr)) * d.N)));
+      const x = d.ml + (d.N ? (k / d.N) * (d.W - d.ml - d.mr) : 0);
+      hair.setAttribute('x1', x); hair.setAttribute('x2', x); hair.classList.remove('hidden');
+      const rows = d.order.slice().sort((a, b) => d.s[b][k] - d.s[a][k] || a - b)
+        .map((i) => `<div>${dotHTML(i)}<span class="ct-n">${esc(d.names[i])}</span><b>${d.s[i][k]}</b></div>`).join('');
+      tip.innerHTML = `<div class="ctip-h">${k === 0 ? t('chartStart') : t('roundN', k)}</div>${rows}`;
+      tip.classList.remove('hidden');
+      const px = (x / d.W) * r.width;
+      tip.style.left = Math.max(4, Math.min(r.width - tip.offsetWidth - 4, px + (px > r.width / 2 ? -tip.offsetWidth - 12 : 12))) + 'px';
+    };
+    const hide = () => { hair.classList.add('hidden'); tip.classList.add('hidden'); };
+    svg.addEventListener('pointermove', show);
+    svg.addEventListener('pointerdown', show);
+    svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hide(); });
+    box.addEventListener('click', (e) => e.stopPropagation());
+  }
+
+  /** 有人到達目標分數：總結看板 */
+  function dashHTML(R) {
+    const { order, rank } = standings(R);
+    const champs = order.filter((i) => rank[i] === 1);
+    const youWin = champs.includes(R.you);
+    const podium = order.slice(0, 3);
+    const spot = (i, pos) => i == null ? '' : `<div class="pod p${pos}" style="--c:${pcol(i)}">
+        <div class="pod-name">${rank[i] === 1 ? '<span class="crown">👑</span>' : ''}${esc(R.members[i].name)}</div>
+        <div class="pod-bar"><span class="pod-m">${medal(rank[i])}</span><b>${R.members[i].total || 0}</b></div></div>`;
+    const confetti = FAST ? '' : `<div class="confetti" aria-hidden="true">${Array.from({ length: 36 }, (_, k) =>
+      `<i style="--x:${(k * 37) % 100}%;--d:${(k % 9) * 0.18 + 1.3}s;--r:${(k * 53) % 360}deg;--c:${PCOL[k % 8]};--s:${2.6 + (k % 5) * 0.5}s"></i>`).join('')}</div>`;
+    const host = isHostSide();
+    const btns = host
+      ? `<button class="btn primary wide" data-act="newMatch">${t('dashAgain')}</button><div class="row2"><button class="btn" data-act="toSettings">${t('toSettings')}</button><button class="btn ghost" data-act="closePop">${t('dashSeeLast')}</button></div>`
+      : `<p class="hint">${t('dashWaitHost')}</p><button class="btn ghost wide" data-act="closePop">${t('dashSeeLast')}</button>`;
+    return `<div class="pop-box dash" role="dialog" aria-label="${esc(t('dashTitle'))}">${confetti}
+      <button class="pop-x" data-act="closePop" aria-label="${esc(t('close'))}">✕</button>
+      <div class="pop-kicker">${t('dashKicker', R.hist.length)} · ${t('firstTo', R.target)}</div>
+      <h2 class="pop-title">🏆 ${t('dashTitle')}</h2>
+      <div class="champ-big">${champs.map((i) => `${esc(R.members[i].name)}`).join(t('listSep'))}</div>
+      <div class="champ-sub">${youWin ? t('dashYouWin') : t(champs.length > 1 ? 'dashChamps' : 'dashChamp')} · ${t('pts', R.members[champs[0]].total || 0)}</div>
+      <div class="podium">${spot(podium[1], 2)}${spot(podium[0], 1)}${spot(podium[2], 3)}</div>
+      ${chartHTML(R)}
+      ${awardsHTML(R)}
+      <h3 class="dash-h">${t('dashFinal')}</h3>
+      ${standingsHTML(R, false)}
+      ${roundGridHTML(R)}
+      <div class="pop-btns">${btns}</div>
+    </div>`;
+  }
+
+  // ---------- 彈出視窗控制 ----------
+  const $pop = document.getElementById('pop');
+  const Pop = {
+    kind: null, auto: false,
+    open(kind, auto, quiet) {
+      const R = S.payload && S.payload.room;
+      if (!$pop || !R || !R.hist || !R.hist.length) return;
+      this.kind = kind; this.auto = !!auto; this.round = `${R.code}:${R.round}`;
+      $pop.innerHTML = kind === 'dash' ? dashHTML(R) : scorePopHTML(R, !quiet);
+      $pop.classList.remove('hidden');
+      $pop.scrollTop = 0;
+      document.body.classList.add('pop-open');
+      if (kind === 'dash') wireChart($pop);
+      countUp($pop, quiet ? 0 : 1300, quiet ? 0 : 450);
+      if (quiet) return;
+      if (kind === 'dash') sndSeq([['podium', 250], ['podium', 600], ['podium', 950, 1.2], ['fanfare', 1250], ['popper', 1350], ['fireworks', 2000], ['applause', 2600]]);
+      else sndSeq([['board', 0], ['countup', 420], ['land', 1700]]);
+    },
+    redraw() { if (this.kind) this.open(this.kind, this.auto, true); },
+    close() {
+      if (!this.kind || !$pop) return;
+      this.kind = null; this.auto = false;
+      $pop.classList.add('hidden'); $pop.innerHTML = '';
+      document.body.classList.remove('pop-open');
+    },
+  };
+  /** 總分數字從上一局的分數數上來 */
+  function countUp(root, ms, delay) {
+    root.querySelectorAll('[data-to]').forEach((el) => {
+      const a = Number(el.dataset.from), b = Number(el.dataset.to);
+      if (!ms || FAST || a === b) { el.textContent = b; return; }
+      const t0 = performance.now() + delay;
+      const step = (now) => {
+        if (!el.isConnected) return;
+        const k = Math.max(0, Math.min(1, (now - t0) / ms));
+        el.textContent = Math.round(a + (b - a) * (1 - Math.pow(1 - k, 3)));
+        if (k < 1) requestAnimationFrame(step); else el.parentNode.classList.add('landed');
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  /** 每局結束：等出牌動畫全部播完，再自動跳出計分表／總結看板 */
+  function syncPop() {
+    const P = S.payload, R = P && P.room, v = P && P.view;
+    if (S.screen !== 'room' || !R || !v) { Pop.close(); return; }
+    // 開始新的一局（或新的一場）→ 關掉上一局的視窗
+    if (Pop.kind && Pop.round !== `${R.code}:${R.round}`) Pop.close();
+    if (v.phase !== 'ended') { if (Pop.auto) Pop.close(); return; }
+    const key = `${R.code}:${R.round}:${R.hist ? R.hist.length : 0}`;
+    if (S.popKey !== key && !Stage.busy() && R.hist && R.hist.length) {
+      S.popKey = key;
+      Pop.open(R.matchOver ? 'dash' : 'score', true);
+    }
+  }
+  if ($pop) $pop.addEventListener('click', (e) => {
+    if (e.target === $pop) { Pop.close(); return; }
+    const el = e.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    const fn = handlers[el.dataset.act];
+    if (fn) { snd('tap', { vol: 0.8 }); fn(el.dataset, el); }
+  });
 
   function hostControlsHTML(P) {
     if (!isHostSide()) return '';
     const R = P.room, v = P.view;
     let b = '';
     if (v.phase === 'ended') {
-      b += R.matchOver ? `<button class="btn primary" data-act="newMatch">${t('newMatch')}</button>` : `<button class="btn primary" data-act="nextRound">${t('nextRound')}</button>`;
-      if (!R.practice) b += `<button class="btn" data-act="toLobby">${t('toLobby')}</button>`;
+      b += R.matchOver ? `<button class="btn primary" data-act="newMatch">${t('dashAgain')}</button>` : `<button class="btn primary" data-act="nextRound">${t('nextRound')}</button>`;
+      b += `<button class="btn" data-act="toSettings">${t(R.practice && !R.matchOver ? 'toSettingsRestart' : 'toSettings')}</button>`;
     } else {
       R.members.forEach((m, i) => {
         if (m.kind === 'remote' && !m.online) b += `<button class="btn small" data-act="autopilot" data-i="${i}">${m.autopilot ? t('autoOff', esc(m.name)) : t('autoOn', esc(m.name))}</button>`;
@@ -1155,6 +1425,7 @@
       const c = h && h.querySelector('.card.legal');
       if (c) h.scrollLeft = Math.max(0, c.offsetLeft - 8);
     }
+    syncPop();
     if (S.scrollToAction) {
       S.scrollToAction = false;
       const a = $app.querySelector('.panel.action');
@@ -1212,6 +1483,7 @@
       store.set('cd-lang', nl);
       applyLang(nl);
       render();
+      Pop.redraw();
     },
     speed() { S.ui.menu = S.ui.menu === 'speed' ? null : 'speed'; render(); },
     setSpeed(d) { store.set('cd-speed', d.k); S.ui.menu = null; render(); },
@@ -1334,8 +1606,24 @@
       const rows = v.played.map((p, i) => `<li>${i + 1}. ${esc(v.names[p.seat])}：${esc(cb(p.type))}${p.target != null ? ` ➜ ${esc(v.names[p.target])}` : ''}</li>`).join('');
       showModal(`<h3>${t('historyTitle')}</h3><ol class="pile-list">${rows}</ol>`);
     },
-    nextRound() { S.room && S.room.startRound(); },
-    newMatch() { S.room && S.room.newMatch(); },
+    nextRound() { Pop.close(); S.room && S.room.startRound(); },
+    openScores() { Pop.open('score', false, true); },
+    openDash() { Pop.open('dash', false); },
+    closePop() { Pop.close(); },
+    /** 回到設定：連線房間 → 大廳（可改設定、加人、換座位）；單機練習 → 練習設定頁 */
+    toSettings() {
+      Pop.close();
+      if (!S.room) return;
+      if (S.room.practice) {
+        Stage.clear();
+        S.room.destroy();
+        S.room = null; S.payload = null; S.mode = null;
+        S.ui = { sel: null, target: null, confirm: null };
+        S.screen = 'practiceSetup';
+        render();
+      } else S.room.toLobby();
+    },
+    newMatch() { Pop.close(); S.room && S.room.newMatch(); },
     toLobby() { S.room && S.room.toLobby(); },
     autopilot(d) { S.room && S.room.toggleAutopilot(Number(d.i)); },
     abort() { S.ui.confirm = 'abort'; render(); },

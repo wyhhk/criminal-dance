@@ -12,7 +12,11 @@
     tap: 0.89, select: 0.79, play: 1.58, flip: 1.41, flipslow: 1.58, whoosh: 0.84, swish: 1.12,
     receive: 1.12, turn: 1.41, suspense: 1.41, hit: 1.41, win: 1.5, good: 1.33, miss: 1.33,
     lose: 1.33, escape: 1.5, start: 1.41, sneak: 1.26, stamp: 1.12, peek: 1.41, rumor: 1.78,
-    popper: 1.12, champion: 1.78, error: 1.26, join: 1.12, ready: 0.89,
+    popper: 1.12, error: 1.26, join: 1.12, ready: 0.89,
+    // 計分表（每局結束）
+    board: 1.3, countup: 1.4, land: 1.1,
+    // 總結看板（有人到達目標分數）
+    podium: 1.0, fanfare: 1.25, fireworks: 0.9, applause: 0.85,
     // 想讓神犬出場時有狗叫聲：把檔案存成 sounds/dog.mp3，再把下一行開頭的 // 刪掉
     // dog: 1.0,
   };
