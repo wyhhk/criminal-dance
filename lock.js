@@ -131,6 +131,7 @@
   function focus() { const el = document.getElementById('lockPass'); if (el) try { el.focus(); } catch (e) {} }
 
   async function start() {
+    if (window.CD_FRAMED) return;   // 被放進別的網站的框架裡 → 不啟動（見 guard.js）
     document.documentElement.classList.add('locked');
     if (!(window.crypto && crypto.subtle && window.TextEncoder)) { msg = { key: 'lockNoCrypto', bad: true }; render(); return; }
     const saved = lsGet(KEY_STORE);

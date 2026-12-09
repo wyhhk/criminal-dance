@@ -12,7 +12,8 @@
   const $toasts = document.getElementById('toasts');
   const $modal = document.getElementById('modal');
   const params = new URLSearchParams(location.search);
-  const FAST = params.get('fast') === '1';
+  // 測試模式（不播動畫）只在開發電腦上有效，正式網站忽略
+  const FAST = CDNet.devParam('fast') === '1';
   if (FAST) document.documentElement.classList.add('fast');
 
   // ---------- 小工具 ----------
@@ -34,11 +35,53 @@
     try {
       const st = CDNet.useLocal() ? sessionStorage : localStorage;
       let c = st.getItem(key);
-      if (!c) { c = 'u' + Math.random().toString(36).slice(2, 10); st.setItem(key, c); }
+      if (!c) { c = newCid(); st.setItem(key, c); }
       return c;
-    } catch (e) { return window.__cdcid || (window.__cdcid = 'u' + Math.random().toString(36).slice(2, 10)); }
+    } catch (e) { return window.__cdcid || (window.__cdcid = newCid()); }
   }
-  const cleanName = (s) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 12);
+  function newCid() { let c = 'u'; for (let i = 0; i < 16; i++) c += '0123456789abcdefghijklmnopqrstuvwxyz'[CDNet.rand(36)]; return c; }
+  /**
+   * 整理名字：去掉看不見的控制字元／方向控制字元／零寬字元、會弄壞網頁的符號（< > " ' ` \ &），
+   * 疊太多的組合符號；最多 12 個字（不會把 emoji 切成一半）。
+   */
+  function cleanName(s) {
+    let x = String(s == null ? '' : s).slice(0, 200);
+    try { x = x.normalize('NFC'); } catch (e) {}
+    x = x.replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\u2028\u2029]/gu, '')
+      .replace(/[<>"'`\\&]/g, '')
+      .replace(/(\p{M}{2})\p{M}+/gu, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return Array.from(x).slice(0, 12).join('').trim();
+  }
+  /** 檢查玩家手機送來的動作：格式不對就回傳 null */
+  function cleanAct(a) {
+    const num = (x) => (typeof x === 'number' ? x : typeof x === 'string' && /^\d{1,4}$/.test(x) ? Number(x) : NaN);
+    const ok = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
+    if (a.k === 'play') {
+      const out = { k: 'play', cardId: num(a.cardId), slot: a.slot == null ? 0 : num(a.slot) };
+      if (!ok(out.cardId, 0, 999) || !ok(out.slot, 0, 20)) return null;
+      if (a.target != null) { out.target = num(a.target); if (!ok(out.target, 0, 7)) return null; }
+      return out;
+    }
+    if (a.k === 'choose') { const id = num(a.cardId); return ok(id, 0, 999) ? { k: 'choose', cardId: id } : null; }
+    return null;
+  }
+  /** 整理主持裝置送來的資料：字串去掉會弄壞網頁的符號、限制長度與層數（防止假冒的主持裝置） */
+  function safeData(x, d) {
+    if (d > 12) return null;
+    if (typeof x === 'string') return x.replace(/[<>"'`\\]/g, '').slice(0, 300);
+    if (typeof x === 'number') return Number.isFinite(x) ? x : 0;
+    if (typeof x === 'boolean' || x == null) return x;
+    if (Array.isArray(x)) return x.slice(0, 500).map((y) => safeData(y, d + 1));
+    if (typeof x === 'object') {
+      const o = {};
+      Object.keys(x).slice(0, 120).forEach((k) => { if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') o[k] = safeData(x[k], d + 1); });
+      return o;
+    }
+    return null;
+  }
   // ---------- 中文 / English ----------
   const I = CDI18n;
   const t = (...a) => I.t(...a);
@@ -61,8 +104,9 @@
     u.search = '';
     u.hash = '';
     u.searchParams.set('room', code);
+    // 測試用參數只在開發電腦上帶進邀請連結（正式網站的連結只有房號）
     if (CDNet.useLocal()) u.searchParams.set('net', 'local');
-    if (params.get('peer')) u.searchParams.set('peer', params.get('peer'));
+    if (CDNet.devParam('peer')) u.searchParams.set('peer', CDNet.devParam('peer'));
     return u.toString();
   }
 
@@ -131,17 +175,31 @@
     send(m, payload) { if (this.transport && m.conn) this.transport.send(m.conn, payload); }
 
     onMessage(connId, msg) {
-      if (!msg || typeof msg !== 'object') return;
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return this.strike(connId);
       if (msg.t === 'hello') return this.hello(connId, msg);
       const idx = this.members.findIndex((m) => m.kind === 'remote' && m.conn === connId);
-      if (idx < 0) return;
+      if (idx < 0) return this.strike(connId);
       if (msg.t === 'act') {
-        const r = this.act(idx, msg.a || {});
+        const a = cleanAct(msg.a);
+        if (!a) return this.strike(connId);
+        const r = this.act(idx, a);
         if (!r.ok) this.transport.send(connId, { t: 'error', code: r.error, card: r.card || null });
-      }
+      } else this.strike(connId);
+    }
+    /** 格式不對的訊息記一次；太多次就斷線 */
+    strike(connId) {
+      if (!this.strikes) this.strikes = new Map();
+      const n = (this.strikes.get(connId) || 0) + 1;
+      this.strikes.set(connId, n);
+      if (n >= 5 && this.transport) { console.warn('drop: bad messages', connId); this.transport.kill(connId); }
     }
     hello(connId, msg) {
-      const cid = String(msg.cid || '').slice(0, 40);
+      // 這條連線已經報過名字 → 不准換成別人
+      if (this.members.some((m) => m.kind === 'remote' && m.conn === connId && m.online)) return this.strike(connId);
+      if (typeof msg.cid !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(msg.cid) || (msg.name != null && typeof msg.name !== 'string')) {
+        return this.reject(connId, 'errBadHello');
+      }
+      const cid = msg.cid;
       const name = cleanName(msg.name) || t('defaultPlayer');
       const idx = this.members.findIndex((m) => m.kind === 'remote' && m.cid === cid);
       if (idx >= 0) {
@@ -158,7 +216,7 @@
     }
     reject(connId, code) {
       this.transport.send(connId, { t: 'error', code, fatal: true });
-      setTimeout(() => this.transport.drop(connId), 800);
+      setTimeout(() => this.transport.kill(connId), 800);
     }
     onClose(connId) {
       const m = this.members.find((x) => x.conn === connId);
@@ -185,7 +243,7 @@
       if (this.game) return;
       const m = this.members[i];
       if (!m || m.kind === 'local') return;
-      if (m.kind === 'remote' && m.conn) { this.transport.send(m.conn, { t: 'error', code: 'errKicked', fatal: true }); const c = m.conn; setTimeout(() => this.transport.drop(c), 500); }
+      if (m.kind === 'remote' && m.conn) { this.transport.send(m.conn, { t: 'error', code: 'errKicked', fatal: true }); const c = m.conn; setTimeout(() => this.transport.kill(c), 500); }
       this.members.splice(i, 1);
       this.broadcast();
     }
@@ -329,10 +387,16 @@
       this.t = CDNet.createClient(this.code, {
         onOpen: () => { this.status = ''; this.t.send({ t: 'hello', cid: myCid(), name: this.name }); render(); },
         onMessage: (m) => {
-          if (m.t === 'state') { this.status = ''; onPayload(m); }
-          else if (m.t === 'error') {
-            if (m.fatal) { this.fatal = true; this.status = { a: [m.code], fatal: true }; this.t.destroy(); render(); }
-            else toast(t(m.code, m.card ? cb(m.card) : ''), 'warn');
+          if (!m || typeof m !== 'object') return;
+          if (m.t === 'state') {
+            const p = safeData(m, 0);
+            if (!p.room || typeof p.room !== 'object' || !Array.isArray(p.room.members)) return;
+            this.status = ''; onPayload(p);
+          } else if (m.t === 'error') {
+            const code = typeof m.code === 'string' && /^[A-Za-z0-9]{1,40}$/.test(m.code) ? m.code : 'netUnstable';
+            const card = typeof m.card === 'string' && Object.prototype.hasOwnProperty.call(CARD_INFO, m.card) ? m.card : null;
+            if (m.fatal) { this.fatal = true; this.status = { a: [code], fatal: true }; this.t.destroy(); render(); }
+            else toast(t(code, card ? cb(card) : ''), 'warn');
           }
         },
         onClose: () => { if (!this.fatal) { this.status = { a: ['disconnected'] }; render(); } },
@@ -849,7 +913,7 @@
       <div class="page-top"><button class="back" data-act="home">${t('back')}</button><button class="btn tiny ghost" data-act="lang">🌐 ${t('langBtn')}</button></div>
       <h2>${t('joinTitle')}</h2>
       <label class="field"><span>${t('nickname')}</span><input id="name" maxlength="12" placeholder="${t('nickPh')}" value="${esc(store.get('cd-name', ''))}"></label>
-      <label class="field"><span>${t('codeLabel')}</span><input id="code" class="code" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="ABCD" value="${esc(S.joinCode)}"></label>
+      <label class="field"><span>${t('codeLabel')}</span><input id="code" class="code" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="ABCDE" value="${esc(S.joinCode)}"></label>
       <button class="btn primary wide" data-act="doJoin">${t('joinBtn')}</button>
     </div>`;
   }
@@ -1502,7 +1566,7 @@
     createRoom() {
       const name = store.get('cd-name', '') || t('defaultHost');
       const s = S.setup;
-      const room = new Room({ code: CDNet.makeCode(4), hostPlays: s.hostPlays, settings: { inspector: s.inspector, boy: s.boy, target: s.target } });
+      const room = new Room({ code: CDNet.makeCode(5), hostPlays: s.hostPlays, settings: { inspector: s.inspector, boy: s.boy, target: s.target } });
       if (s.hostPlays) room.addLocal(name);
       startHost(room);
     },

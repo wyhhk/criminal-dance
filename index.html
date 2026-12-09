@@ -2,6 +2,9 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
+  <!-- 安全政策：只能執行本網站的程式，只能連線到本網站和 PeerJS 連線伺服器（localhost 只給開發測試用） -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self'; manifest-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#161827">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -22,6 +25,8 @@
   <div id="stage" class="hidden" aria-live="polite"></div>
   <div id="modal" class="hidden"></div>
 
+  <!-- 安全守門：被放進別的網站的框架裡就不啟動 -->
+  <script src="guard.js"></script>
   <!-- 第三方函式庫（MIT 授權，已放在 lib/ 裡，不依賴外部 CDN） -->
   <script src="lib/peerjs.min.js"></script>
   <script src="lib/qrcode.js"></script>
